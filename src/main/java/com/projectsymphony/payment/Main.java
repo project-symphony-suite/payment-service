@@ -15,6 +15,12 @@ public final class Main {
 
   public static void main(String[] args) throws IOException {
     Config config = Config.fromEnvironment();
+    HttpServer server = start(config);
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
+    LOG.info("payment service started");
+  }
+
+  static HttpServer start(Config config) throws IOException {
     HttpServer server =
         HttpServer.create(
             new InetSocketAddress(
@@ -30,8 +36,7 @@ public final class Main {
         exchange ->
             respond(exchange, 200, "# TYPE payment_service_up gauge\npayment_service_up 1\n"));
     server.start();
-    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
-    LOG.info("payment service started");
+    return server;
   }
 
   private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
@@ -42,7 +47,13 @@ public final class Main {
     }
     final String responseRequestId = requestId;
     exchange.getResponseHeaders().set("X-Request-ID", responseRequestId);
-    exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+    exchange
+        .getResponseHeaders()
+        .set(
+            "Content-Type",
+            exchange.getRequestURI().getPath().equals("/metrics")
+                ? "text/plain; version=0.0.4; charset=utf-8"
+                : "application/json; charset=utf-8");
     byte[] bytes = (body + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
     exchange.sendResponseHeaders(status, bytes.length);
     try (var out = exchange.getResponseBody()) {
