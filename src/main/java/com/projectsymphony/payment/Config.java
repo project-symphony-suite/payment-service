@@ -1,0 +1,26 @@
+package com.projectsymphony.payment;
+
+public record Config(String httpAddress, boolean simulatorApproval) {
+  public Config {
+    if (httpAddress == null || !httpAddress.matches(":[0-9]{1,5}")) {
+      throw new IllegalArgumentException("HTTP_ADDR must be :port");
+    }
+    int port = Integer.parseInt(httpAddress.substring(1));
+    if (port < 1 || port > 65535) {
+      throw new IllegalArgumentException("HTTP_ADDR port is out of range");
+    }
+  }
+
+  public static Config fromEnvironment() {
+    String address = System.getenv().getOrDefault("HTTP_ADDR", ":8080");
+    if (!address.matches(":[0-9]{1,5}")) {
+      throw new IllegalArgumentException("HTTP_ADDR must be :port");
+    }
+    int port = Integer.parseInt(address.substring(1));
+    if (port < 1 || port > 65535) {
+      throw new IllegalArgumentException("HTTP_ADDR port is out of range");
+    }
+    return new Config(
+        address, Boolean.parseBoolean(System.getenv().getOrDefault("SIMULATOR_APPROVE", "true")));
+  }
+}
