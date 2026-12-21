@@ -1,10 +1,10 @@
 # Payment Service
 
-Java 21 payment service with health/readiness/metrics, a provider-neutral port, simulator adapter, and HTTP payment intent flow. Phase 3 keeps payment records in memory; ledger persistence and idempotency storage follow Phase 4. No real payment processing is performed.
+Java 21 payment service with health/readiness/metrics, a provider-neutral port, simulator adapter, and HTTP payment intent flow. The Phase 4 Payment schema migration and migration commands are present; the runtime still keeps records in memory, so ledger persistence and idempotency storage remain unfinished. No real payment processing is performed.
 
 ## Requirements
 
-Java 21, Maven 3.10.3, Docker, Gitleaks 8.30.1, and OSV-Scanner 2.8.0. Install Maven and Java using your preferred package manager. The repository pins the runtime/build versions in `.tool-versions`.
+Java 21, Maven 3.10.3, dbmate 2.39.0, Docker, Gitleaks 8.30.1, and OSV-Scanner 2.8.0. Install Maven and Java using your preferred package manager. The repository pins the runtime/build versions in `.tool-versions`.
 
 ## Run and configure
 
@@ -13,6 +13,8 @@ make run
 ```
 
 `HTTP_ADDR` defaults to `:8080`; `SIMULATOR_APPROVE` defaults to `true`. `SIMULATOR_LATENCY_MS` adds 0–30000 ms delay and `SIMULATOR_FAILURE_RATE` configures a 0.0–1.0 simulated provider outage probability. The simulator never contacts a provider.
+
+After starting the platform PostgreSQL profile, apply or inspect the owned schema with `make migrate` or `make migrate-status`. `PAYMENT_DATABASE_URL` can override the local-only default. See the platform [migration standard](https://github.com/project-symphony-suite/project-symphony/blob/main/docs/DATABASE_MIGRATIONS.md); the service migration command does not create its database.
 
 ## Endpoints
 
