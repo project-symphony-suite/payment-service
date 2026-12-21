@@ -1,6 +1,6 @@
 # Payment Service
 
-Java 21 scaffold for the Project Symphony payment bounded context. It currently provides process health, readiness and metrics plus a provider-neutral payment port and deterministic simulator. It does not implement payment intents, ledger persistence, HTTP payment flows, or real payment processing.
+Java 21 payment service with health/readiness/metrics, a provider-neutral port, simulator adapter, and HTTP payment intent flow. Phase 3 keeps payment records in memory; ledger persistence and idempotency storage follow Phase 4. No real payment processing is performed.
 
 ## Requirements
 
@@ -12,13 +12,15 @@ Java 21, Maven 3.10.3, Docker, Gitleaks 8.30.1, and OSV-Scanner 2.8.0. Install M
 make run
 ```
 
-`HTTP_ADDR` defaults to `:8080`; `SIMULATOR_APPROVE` defaults to `true`. The simulator is deterministic and suitable only for tests and local learning.
+`HTTP_ADDR` defaults to `:8080`; `SIMULATOR_APPROVE` defaults to `true`. `SIMULATOR_LATENCY_MS` adds 0–30000 ms delay and `SIMULATOR_FAILURE_RATE` configures a 0.0–1.0 simulated provider outage probability. The simulator never contacts a provider.
 
 ## Endpoints
 
 - `GET /health`: process health.
 - `GET /ready`: process-only readiness; persistence checks are deferred until Phase 4.
 - `GET /metrics`: Prometheus text exposition.
+- `POST /v1/payments/intents`: JSON `{ "paymentId", "amountMinor", "currency" }`; returns an authorized/declined result from the simulator.
+- `GET /v1/payments/{paymentId}`: reads a payment record created in this process.
 
 Responses include `X-Request-ID`. Logs are structured JSON records.
 
