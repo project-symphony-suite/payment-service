@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,12 +20,29 @@ public final class Main {
 
   public static void main(String[] args) throws IOException {
     Config config = Config.fromEnvironment();
-    HttpServer server = start(config);
-    Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
+    String databaseUrl = System.getenv("PAYMENT_DATABASE_URL");
+    PostgresPaymentRepository repository =
+        databaseUrl == null || databaseUrl.isBlank()
+            ? null
+            : new PostgresPaymentRepository(databaseUrl, System.getenv("REDIS_URL"));
+    HttpServer server = start(config, repository);
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  server.stop(1);
+                  if (repository != null) {
+                    repository.close();
+                  }
+                }));
     LOG.info("payment service started");
   }
 
   static HttpServer start(Config config) throws IOException {
+    return start(config, null);
+  }
+
+  static HttpServer start(Config config, PostgresPaymentRepository repository) throws IOException {
     HttpServer server =
         HttpServer.create(
             new InetSocketAddress(
@@ -34,7 +52,15 @@ public final class Main {
             0);
     server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
-    server.createContext("/ready", exchange -> respond(exchange, 200, "{\"status\":\"ready\"}"));
+    server.createContext(
+        "/ready",
+        exchange -> {
+          boolean ready = repository == null || repository.ready();
+          respond(
+              exchange,
+              ready ? 200 : 503,
+              ready ? "{\"status\":\"ready\"}" : "{\"status\":\"unavailable\"}");
+        });
     server.createContext(
         "/metrics",
         exchange ->
@@ -68,6 +94,42 @@ public final class Main {
                     config.simulatorApproval(),
                     config.simulatorLatencyMs(),
                     config.simulatorFailureRate());
+            if (repository != null) {
+              String bookingId = jsonString(body, "bookingId");
+              String customerId = jsonString(body, "customerUserId");
+              String key = exchange.getRequestHeaders().getFirst("Idempotency-Key");
+              if (bookingId == null || customerId == null) {
+                respond(exchange, 400, "{\"error\":\"invalid_payment_intent\"}");
+                return;
+              }
+              try {
+                var result =
+                    repository.authorize(
+                        key,
+                        UUID.fromString(paymentId),
+                        UUID.fromString(bookingId),
+                        UUID.fromString(customerId),
+                        amount,
+                        currency,
+                        provider);
+                respond(exchange, result.status(), result.body());
+              } catch (PostgresIdempotencyStore.Conflict exception) {
+                respond(exchange, 409, "{\"error\":\"idempotency_conflict\"}");
+              } catch (IllegalArgumentException exception) {
+                respond(exchange, 400, "{\"error\":\"invalid_payment_intent\"}");
+              } catch (SQLException exception) {
+                boolean conflict = "23505".equals(exception.getSQLState());
+                respond(
+                    exchange,
+                    conflict ? 409 : 503,
+                    conflict
+                        ? "{\"error\":\"payment_conflict\"}"
+                        : "{\"error\":\"payment_store_unavailable\"}");
+              } catch (IllegalStateException exception) {
+                respond(exchange, 503, "{\"error\":\"payment_provider_unavailable\"}");
+              }
+              return;
+            }
             var result =
                 provider.authorize(
                     new PaymentProvider.AuthorizationRequest(paymentId, amount, currency));
@@ -98,6 +160,17 @@ public final class Main {
             return;
           }
           String id = exchange.getRequestURI().getPath().substring("/v1/payments/".length());
+          if (repository != null) {
+            try {
+              var result = repository.find(UUID.fromString(id));
+              respond(exchange, result.status(), result.body());
+            } catch (IllegalArgumentException exception) {
+              respond(exchange, 404, "{\"error\":\"payment_not_found\"}");
+            } catch (SQLException exception) {
+              respond(exchange, 503, "{\"error\":\"payment_store_unavailable\"}");
+            }
+            return;
+          }
           String payment = PAYMENTS.get(id);
           respond(
               exchange,

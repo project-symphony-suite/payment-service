@@ -1,0 +1,101 @@
+package com.projectsymphony.payment;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+final class PaymentPersistenceIT {
+  @Test
+  void persistsAndReplaysSimulatedAuthorization() throws Exception {
+    String database = System.getenv("PAYMENT_DATABASE_URL");
+    String redis = System.getenv("REDIS_URL");
+    if (database == null || redis == null) {
+      throw new IllegalStateException(
+          "Integration test requires PAYMENT_DATABASE_URL and REDIS_URL");
+    }
+    UUID payment = UUID.randomUUID();
+    UUID booking = UUID.randomUUID();
+    UUID customer = UUID.randomUUID();
+    String key = "phase4-payment-" + UUID.randomUUID();
+    try (var repository = new PostgresPaymentRepository(database, redis)) {
+      try {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+          port = socket.getLocalPort();
+        }
+        var server = Main.start(new Config(":" + port, true), repository);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+          String body =
+              "{\"paymentId\":\""
+                  + payment
+                  + "\",\"bookingId\":\""
+                  + booking
+                  + "\",\"customerUserId\":\""
+                  + customer
+                  + "\",\"amountMinor\":1250,\"currency\":\"USD\"}";
+          var first = post(client, port, key, body);
+          assertEquals(201, first.statusCode());
+          assertTrue(first.body().contains("authorized"));
+          assertEquals(first.body(), post(client, port, key, body).body());
+          assertEquals(409, post(client, port, key, body.replace("1250", "1300")).statusCode());
+          var read =
+              client.send(
+                  HttpRequest.newBuilder(
+                          URI.create("http://127.0.0.1:" + port + "/v1/payments/" + payment))
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString());
+          assertEquals(200, read.statusCode());
+          assertEquals(first.body(), read.body());
+          try (Connection connection = repository.dataSource().getConnection();
+              PreparedStatement query =
+                  connection.prepareStatement(
+                      "SELECT count(*) FROM ledger_entries WHERE payment_intent_id = ?")) {
+            query.setObject(1, payment);
+            try (var rows = query.executeQuery()) {
+              rows.next();
+              assertEquals(1, rows.getInt(1));
+            }
+          }
+        } finally {
+          server.stop(0);
+        }
+      } finally {
+        try (Connection connection = repository.dataSource().getConnection()) {
+          execute(connection, "DELETE FROM ledger_entries WHERE payment_intent_id = ?", payment);
+          execute(
+              connection, "DELETE FROM payment_transactions WHERE payment_intent_id = ?", payment);
+          execute(connection, "DELETE FROM payment_intents WHERE id = ?", payment);
+          execute(connection, "DELETE FROM idempotency_records WHERE idempotency_key = ?", key);
+        }
+      }
+    }
+  }
+
+  private static void execute(Connection connection, String sql, Object value) throws Exception {
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setObject(1, value);
+      statement.executeUpdate();
+    }
+  }
+
+  private static HttpResponse<String> post(HttpClient client, int port, String key, String body)
+      throws Exception {
+    var request =
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/payments/intents"))
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", key)
+            .POST(HttpRequest.BodyPublishers.ofString(body))
+            .build();
+    return client.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+}

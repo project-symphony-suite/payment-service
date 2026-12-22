@@ -1,6 +1,6 @@
 # Payment Service
 
-Java 21 payment service with health/readiness/metrics, a provider-neutral port, simulator adapter, and HTTP payment intent flow. The Phase 4 Payment schema migration and migration commands are present; the runtime still keeps records in memory, so ledger persistence and idempotency storage remain unfinished. No real payment processing is performed.
+Java 21 payment service with health/readiness/metrics, a provider-neutral port, simulator adapter, and HTTP payment intent flow. With `PAYMENT_DATABASE_URL`, simulated authorizations, transactions, ledger entries and idempotency results are stored in the service PostgreSQL database. Without it, the Phase 3 in-memory adapter remains available for isolated development. No real payment processing is performed.
 
 ## Requirements
 
@@ -14,21 +14,24 @@ make run
 
 `HTTP_ADDR` defaults to `:8080`; `SIMULATOR_APPROVE` defaults to `true`. `SIMULATOR_LATENCY_MS` adds 0–30000 ms delay and `SIMULATOR_FAILURE_RATE` configures a 0.0–1.0 simulated provider outage probability. The simulator never contacts a provider.
 
-After starting the platform PostgreSQL profile, apply or inspect the owned schema with `make migrate` or `make migrate-status`. `PAYMENT_DATABASE_URL` can override the local-only default. See the platform [migration standard](https://github.com/project-symphony-suite/project-symphony/blob/main/docs/DATABASE_MIGRATIONS.md); the service migration command does not create its database.
+After starting the platform PostgreSQL profile, apply or inspect the owned schema with `make migrate` or `make migrate-status`. Set `PAYMENT_DATABASE_URL` to the service connection URL and optionally `REDIS_URL` to cache completed idempotency results. See the platform [migration standard](https://github.com/project-symphony-suite/project-symphony/blob/main/docs/DATABASE_MIGRATIONS.md); migrations do not create the database.
 
 ## Endpoints
 
 - `GET /health`: process health.
-- `GET /ready`: process-only readiness; persistence checks are deferred until Phase 4.
+- `GET /ready`: process and configured PostgreSQL readiness.
 - `GET /metrics`: Prometheus text exposition.
-- `POST /v1/payments/intents`: JSON `{ "paymentId", "amountMinor", "currency" }`; returns an authorized/declined result from the simulator.
-- `GET /v1/payments/{paymentId}`: reads a payment record created in this process.
+- `POST /v1/payments/intents`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "paymentId", "bookingId", "customerUserId", "amountMinor", "currency" }`. IDs are UUIDs. The memory adapter accepts the original `paymentId`, `amountMinor`, and `currency` fields.
+- `GET /v1/payments/{paymentId}`: reads the payment record.
 
 Responses include `X-Request-ID`. Logs are structured JSON records.
+
+The intent, simulated authorization transaction, ledger entry and idempotency result commit together. Reusing a key with different input returns `409`; Redis caches results for 300 seconds and falls back to PostgreSQL on outage or expiry. Real provider reconciliation and the booking saga remain Phase 6 work.
 
 ## Quality commands
 
 Run `make fmt`, `make fmt-check`, `make lint`, `make typecheck`, `make test`, `make test-integration`, `make build`, `make scan`, or `make check`. `make hooks` installs the pre-commit and pre-push gates. Do not bypass hooks.
+Apply migrations before `make test-integration`; it uses local PostgreSQL and Redis with synthetic records and cleans up its database fixtures.
 
 ## Container
 

@@ -15,7 +15,7 @@ typecheck:
 test:
 	$(MVN) test
 test-integration:
-	$(MVN) -Dtest=HttpEndpointsTest test
+	PAYMENT_DATABASE_URL="$(PAYMENT_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) -Dtest=IdempotencyStoreIT,PaymentPersistenceIT test
 build:
 	$(MVN) -DskipTests package
 scan:
