@@ -6,6 +6,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 
 /** Lock one pending row until acknowledgement. Each aggregate has only one eligible head. */
 final class OutboxRelay implements AutoCloseable {
@@ -35,7 +36,7 @@ final class OutboxRelay implements AutoCloseable {
     worker = Thread.ofPlatform().daemon().name("payment-outbox").unstarted(this::run);
   }
 
-  static OutboxRelay start(DataSource pool, String brokers) {
+  static @Nullable OutboxRelay start(@Nullable DataSource pool, @Nullable String brokers) {
     if (brokers == null || brokers.isBlank()) {
       return null;
     }
@@ -70,7 +71,7 @@ final class OutboxRelay implements AutoCloseable {
     }
   }
 
-  boolean publishNext(UUID aggregate) throws SQLException, InterruptedException {
+  boolean publishNext(@Nullable UUID aggregate) throws SQLException, InterruptedException {
     try (var conn = pool.getConnection()) {
       conn.setAutoCommit(false);
       try (var select = conn.prepareStatement(SELECT)) {

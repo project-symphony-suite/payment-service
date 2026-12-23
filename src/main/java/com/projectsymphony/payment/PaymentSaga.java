@@ -31,9 +31,9 @@ final class PaymentSaga {
                     event.paymentId(),
                     event.customerId(),
                     event.amount(),
-                    event.currency())
+                    java.util.Objects.requireNonNull(event.currency()))
                 == null) {
-              if (!event.expiresAt().isAfter(Instant.now())) {
+              if (!java.util.Objects.requireNonNull(event.expiresAt()).isAfter(Instant.now())) {
                 closeBooking(connection, event);
               } else {
                 PostgresPaymentRepository.createIntent(
@@ -43,7 +43,7 @@ final class PaymentSaga {
                     event.bookingId(),
                     event.customerId(),
                     event.amount(),
-                    event.currency(),
+                    java.util.Objects.requireNonNull(event.currency()),
                     provider);
               }
             }

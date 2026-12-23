@@ -7,6 +7,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 import java.time.Instant;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** Wire boundary. Historical booking events without saga fields are never chargeable. */
 record BookingEvent(
@@ -16,11 +17,11 @@ record BookingEvent(
     UUID customerId,
     UUID paymentId,
     long amount,
-    String currency,
-    Instant expiresAt) {
+    @Nullable String currency,
+    @Nullable Instant expiresAt) {
   private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
 
-  static BookingEvent decode(String key, String raw) {
+  static @Nullable BookingEvent decode(String key, String raw) {
     try {
       if (raw == null || raw.length() > 65536) {
         throw new IllegalArgumentException();

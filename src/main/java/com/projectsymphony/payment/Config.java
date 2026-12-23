@@ -19,6 +19,7 @@ public record Config(
     }
     if (simulatorLatencyMs < 0
         || simulatorLatencyMs > 30_000
+        || !Double.isFinite(simulatorFailureRate)
         || simulatorFailureRate < 0
         || simulatorFailureRate > 1) {
       throw new IllegalArgumentException("simulator latency/failure rate out of range");
@@ -27,13 +28,6 @@ public record Config(
 
   public static Config fromEnvironment() {
     String address = System.getenv().getOrDefault("HTTP_ADDR", ":8080");
-    if (!address.matches(":[0-9]{1,5}")) {
-      throw new IllegalArgumentException("HTTP_ADDR must be :port");
-    }
-    int port = Integer.parseInt(address.substring(1));
-    if (port < 1 || port > 65535) {
-      throw new IllegalArgumentException("HTTP_ADDR port is out of range");
-    }
     return new Config(
         address,
         Boolean.parseBoolean(System.getenv().getOrDefault("SIMULATOR_APPROVE", "true")),

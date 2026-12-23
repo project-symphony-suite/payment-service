@@ -5,17 +5,18 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 
 /** PostgreSQL adapter for simulated payment intents and their authorization ledger entries. */
 final class PostgresPaymentRepository implements AutoCloseable {
   private final PostgresIdempotencyStore operations;
   private final boolean sagaMode;
 
-  PostgresPaymentRepository(String databaseUrl, String redisUrl) {
+  PostgresPaymentRepository(String databaseUrl, @Nullable String redisUrl) {
     this(databaseUrl, redisUrl, false);
   }
 
-  PostgresPaymentRepository(String databaseUrl, String redisUrl, boolean sagaMode) {
+  PostgresPaymentRepository(String databaseUrl, @Nullable String redisUrl, boolean sagaMode) {
     this.sagaMode = sagaMode;
     operations = new PostgresIdempotencyStore(databaseUrl, redisUrl);
   }
@@ -64,7 +65,7 @@ final class PostgresPaymentRepository implements AutoCloseable {
     }
   }
 
-  static PostgresIdempotencyStore.Result lookup(
+  static PostgresIdempotencyStore.@Nullable Result lookup(
       Connection connection,
       UUID bookingId,
       UUID paymentId,
@@ -154,7 +155,9 @@ final class PostgresPaymentRepository implements AutoCloseable {
       insert.setLong(3, amount);
       insert.setString(4, authorization.providerReference());
       try (ResultSet rows = insert.executeQuery()) {
-        rows.next();
+        if (!rows.next()) {
+          throw new SQLException("Missing transaction identifier");
+        }
         transactionId = rows.getObject(1, UUID.class);
       }
     }
