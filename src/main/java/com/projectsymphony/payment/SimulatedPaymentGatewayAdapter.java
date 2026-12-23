@@ -4,7 +4,8 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
-public final class SimulatedPaymentGatewayAdapter implements PaymentProvider {
+public final class SimulatedPaymentGatewayAdapter
+    implements PaymentProvider, PaymentProvider.Reversal {
   private final boolean approve;
   private final long latencyMillis;
   private final double failureRate;
@@ -20,6 +21,11 @@ public final class SimulatedPaymentGatewayAdapter implements PaymentProvider {
     this.approve = approve;
     this.latencyMillis = latencyMillis;
     this.failureRate = failureRate;
+  }
+
+  @Override
+  public String voidAuthorization(String paymentId) {
+    return "void-" + Objects.requireNonNull(paymentId);
   }
 
   @Override

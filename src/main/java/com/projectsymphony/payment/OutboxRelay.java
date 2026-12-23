@@ -42,7 +42,11 @@ final class OutboxRelay implements AutoCloseable {
     if (pool == null) {
       throw new IllegalArgumentException("Kafka requires PostgreSQL");
     }
-    var relay = new OutboxRelay(pool, new KafkaPublisher(brokers, "ps.payment.v1"));
+    var relay =
+        new OutboxRelay(
+            pool,
+            new KafkaPublisher(
+                brokers, System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", "") + "ps.payment.v1"));
     relay.worker.start();
     return relay;
   }

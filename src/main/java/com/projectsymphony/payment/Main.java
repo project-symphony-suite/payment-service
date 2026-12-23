@@ -21,20 +21,35 @@ public final class Main {
   public static void main(String[] args) throws IOException {
     Config config = Config.fromEnvironment();
     String databaseUrl = System.getenv("PAYMENT_DATABASE_URL");
+    String brokers = System.getenv("KAFKA_BOOTSTRAP_SERVERS");
+    boolean sagaMode = brokers != null && !brokers.isBlank();
     PostgresPaymentRepository repository =
         databaseUrl == null || databaseUrl.isBlank()
             ? null
-            : new PostgresPaymentRepository(databaseUrl, System.getenv("REDIS_URL"));
+            : new PostgresPaymentRepository(databaseUrl, System.getenv("REDIS_URL"), sagaMode);
     var relay =
         OutboxRelay.start(
             repository == null ? null : repository.dataSource(),
             System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
-    HttpServer server = start(config, repository);
+    var simulator =
+        new SimulatedPaymentGatewayAdapter(
+            config.simulatorApproval(), config.simulatorLatencyMs(), config.simulatorFailureRate());
+    var consumer =
+        sagaMode
+            ? new BookingConsumer(
+                brokers,
+                System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", ""),
+                new PaymentSaga(repository.dataSource(), simulator, simulator))
+            : null;
+    HttpServer server = start(config, repository, consumer);
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
                   server.stop(1);
+                  if (consumer != null) {
+                    consumer.close();
+                  }
                   if (relay != null) {
                     relay.close();
                   }
@@ -50,6 +65,12 @@ public final class Main {
   }
 
   static HttpServer start(Config config, PostgresPaymentRepository repository) throws IOException {
+    return start(config, repository, null);
+  }
+
+  private static HttpServer start(
+      Config config, PostgresPaymentRepository repository, BookingConsumer consumer)
+      throws IOException {
     HttpServer server =
         HttpServer.create(
             new InetSocketAddress(
@@ -62,7 +83,8 @@ public final class Main {
     server.createContext(
         "/ready",
         exchange -> {
-          boolean ready = repository == null || repository.ready();
+          boolean ready =
+              (repository == null || repository.ready()) && (consumer == null || consumer.active());
           respond(
               exchange,
               ready ? 200 : 503,

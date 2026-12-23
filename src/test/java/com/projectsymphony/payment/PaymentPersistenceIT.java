@@ -24,6 +24,7 @@ final class PaymentPersistenceIT {
     }
     UUID payment = UUID.randomUUID();
     UUID declined = UUID.randomUUID();
+    UUID declinedBooking = UUID.randomUUID();
     UUID booking = UUID.randomUUID();
     UUID customer = UUID.randomUUID();
     String key = "phase4-payment-" + UUID.randomUUID();
@@ -68,13 +69,14 @@ final class PaymentPersistenceIT {
                   .authorize(
                       key + "-decline",
                       declined,
-                      booking,
+                      declinedBooking,
                       customer,
                       1250,
                       "USD",
                       request -> new PaymentProvider.Authorization("test-failure", false))
                   .status());
-          OutboxProbe.verify(repository.dataSource(), declined, booking, "payment.failed", null);
+          OutboxProbe.verify(
+              repository.dataSource(), declined, declinedBooking, "payment.failed", null);
           try (Connection connection = repository.dataSource().getConnection();
               PreparedStatement query =
                   connection.prepareStatement(
