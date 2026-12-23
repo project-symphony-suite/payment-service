@@ -15,7 +15,11 @@ public final class SimulatedPaymentGatewayAdapter
   }
 
   public SimulatedPaymentGatewayAdapter(boolean approve, long latencyMillis, double failureRate) {
-    if (latencyMillis < 0 || latencyMillis > 30_000 || failureRate < 0 || failureRate > 1) {
+    if (latencyMillis < 0
+        || latencyMillis > 30_000
+        || !Double.isFinite(failureRate)
+        || failureRate < 0
+        || failureRate > 1) {
       throw new IllegalArgumentException("simulator latency/failure rate out of range");
     }
     this.approve = approve;

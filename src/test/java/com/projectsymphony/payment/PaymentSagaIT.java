@@ -37,7 +37,7 @@ final class PaymentSagaIT {
           },
           simulator);
 
-  private BookingEvent event(String type, Instant deadline) {
+  private BookingEvent event(String type, @org.jspecify.annotations.Nullable Instant deadline) {
     return new BookingEvent(UUID.randomUUID(), type, booking, user, payment, 1250, "USD", deadline);
   }
 

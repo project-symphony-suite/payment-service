@@ -83,3 +83,18 @@ Run the new migration before starting the worker. Apply the platform's topic pro
 - The consumer commits offsets after the database commits or after Kafka acknowledges a rejected event on the DLQ. The DLQ records only source coordinates and a reason. Diagnose malformed records or conflicting identifiers while the source record is retained. Dependency errors leave the offset uncommitted and rejoin with capped exponential jitter. Investigate consumer lag and restore the unavailable dependency before retention expires. Offset replay is safe because each event and booking decision is durable.
 
 The migration retains historical intent rows. A partial unique index applies to new writes. Stop the worker before rollback and preserve its tables for recovery. Prefer a forward migration in shared environments. `make check test-integration` exercises the event contract, concurrent delivery, deadline replay, reordered expiry, retry after provider failure, DLQ acknowledgement, and balanced compensation on isolated Kafka topics and synthetic PostgreSQL rows.
+
+## Runtime safety checks
+
+
+The required GitHub pull request job runs `make check test-integration` on Java 21.
+The clean compiler pass enables Error Prone and NullAway for service and test code.
+Mark optional references with JSpecify `@Nullable` and handle them before use.
+SpotBugs and PMD check production code alongside Checkstyle and Spotless.
+
+The integration target runs unit and integration tests together against the migrated
+database, Redis and Kafka. JaCoCo requires at least 80% line and 75% branch coverage
+across the service. Open `target/site/jacoco/index.html` to inspect missed branches.
+The tests include malformed HTTP and event data, database outages and concurrent
+idempotency requests. These checks reduce risk. New runtime failures still need a
+regression test for the specific inputs and timing involved.

@@ -39,7 +39,12 @@ final class OutboxProbe {
     }
   }
 
-  static void verify(DataSource pool, UUID id, UUID correlation, String type, String next)
+  static void verify(
+      DataSource pool,
+      UUID id,
+      UUID correlation,
+      String type,
+      @org.jspecify.annotations.Nullable String next)
       throws Exception {
     String broker = System.getenv().getOrDefault("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092");
     String topic = "ps.payment.test." + UUID.randomUUID();
@@ -81,7 +86,7 @@ final class OutboxProbe {
                 })) {
           assertThrows(IllegalStateException.class, () -> crash.publishNext(id));
         }
-        try (var recovering = new OutboxRelay(pool, publisher::send)) {
+        try (var recovering = new OutboxRelay(pool, publisher)) {
           assertTrue(recovering.publishNext(id));
           if (next != null) {
             assertTrue(recovering.publishNext(id));

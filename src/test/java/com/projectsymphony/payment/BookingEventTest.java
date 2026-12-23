@@ -37,7 +37,8 @@ final class BookingEventTest {
     UUID booking = UUID.randomUUID(), payment = UUID.randomUUID(), user = UUID.randomUUID();
     String json = envelope(booking, payment, user, "booking.created", 1);
     String key = booking.toString();
-    assertEquals(payment, BookingEvent.decode(key, json).paymentId());
+    assertEquals(
+        payment, java.util.Objects.requireNonNull(BookingEvent.decode(key, json)).paymentId());
     assertThrows(IllegalArgumentException.class, () -> BookingEvent.decode("bad", json));
     for (String invalid :
         new String[] {
@@ -56,6 +57,8 @@ final class BookingEventTest {
     assertNull(BookingEvent.decode(key, envelope(booking, payment, user, "booking.confirmed", 2)));
     assertEquals(
         "booking.cancelled",
-        BookingEvent.decode(key, envelope(booking, payment, user, "booking.cancelled", 3)).type());
+        java.util.Objects.requireNonNull(
+                BookingEvent.decode(key, envelope(booking, payment, user, "booking.cancelled", 3)))
+            .type());
   }
 }
