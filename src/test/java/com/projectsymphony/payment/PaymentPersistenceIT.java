@@ -24,6 +24,7 @@ final class PaymentPersistenceIT {
     }
     UUID payment = UUID.randomUUID();
     UUID declined = UUID.randomUUID();
+    UUID declinedBooking = UUID.randomUUID();
     UUID booking = UUID.randomUUID();
     UUID customer = UUID.randomUUID();
     String key = "phase4-payment-" + UUID.randomUUID();
@@ -68,13 +69,38 @@ final class PaymentPersistenceIT {
                   .authorize(
                       key + "-decline",
                       declined,
-                      booking,
+                      declinedBooking,
                       customer,
                       1250,
                       "USD",
                       request -> new PaymentProvider.Authorization("test-failure", false))
                   .status());
-          OutboxProbe.verify(repository.dataSource(), declined, booking, "payment.failed", null);
+          assertTrue(repository.find(declined).body().contains("declined"));
+          assertEquals(
+              409,
+              post(
+                      client,
+                      port,
+                      key + "-collision",
+                      body.replace(booking.toString(), UUID.randomUUID().toString()))
+                  .statusCode());
+          try (var conn = repository.dataSource().getConnection()) {
+            assertEquals(
+                402,
+                java.util.Objects.requireNonNull(
+                        PostgresPaymentRepository.lookup(
+                            conn, declinedBooking, declined, customer, 1250, "USD"))
+                    .status());
+            for (String mismatch :
+                java.util.List.of(
+                    body.replace(customer.toString(), UUID.randomUUID().toString()),
+                    body.replace("USD", "EUR"),
+                    body.replace("1250", "1200"))) {
+              assertEquals(409, post(client, port, key + "-different", mismatch).statusCode());
+            }
+          }
+          OutboxProbe.verify(
+              repository.dataSource(), declined, declinedBooking, "payment.failed", null);
           try (Connection connection = repository.dataSource().getConnection();
               PreparedStatement query =
                   connection.prepareStatement(

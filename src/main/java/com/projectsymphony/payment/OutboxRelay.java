@@ -6,6 +6,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 
 /** Lock one pending row until acknowledgement. Each aggregate has only one eligible head. */
 final class OutboxRelay implements AutoCloseable {
@@ -35,14 +36,19 @@ final class OutboxRelay implements AutoCloseable {
     worker = Thread.ofPlatform().daemon().name("payment-outbox").unstarted(this::run);
   }
 
-  static OutboxRelay start(DataSource pool, String brokers) {
+  static @Nullable OutboxRelay start(@Nullable DataSource pool, @Nullable String brokers) {
+    return start(pool, brokers, System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", ""));
+  }
+
+  static @Nullable OutboxRelay start(
+      @Nullable DataSource pool, @Nullable String brokers, String prefix) {
     if (brokers == null || brokers.isBlank()) {
       return null;
     }
     if (pool == null) {
       throw new IllegalArgumentException("Kafka requires PostgreSQL");
     }
-    var relay = new OutboxRelay(pool, new KafkaPublisher(brokers, "ps.payment.v1"));
+    var relay = new OutboxRelay(pool, new KafkaPublisher(brokers, prefix + "ps.payment.v1"));
     relay.worker.start();
     return relay;
   }
@@ -66,47 +72,47 @@ final class OutboxRelay implements AutoCloseable {
     }
   }
 
-  boolean publishNext(UUID aggregate) throws SQLException, InterruptedException {
+  boolean publishNext(@Nullable UUID aggregate) throws SQLException, InterruptedException {
+    boolean found = false;
     try (var conn = pool.getConnection()) {
       conn.setAutoCommit(false);
       try (var select = conn.prepareStatement(SELECT)) {
         select.setObject(1, aggregate);
         select.setObject(2, aggregate);
         try (var rows = select.executeQuery()) {
-          if (!rows.next()) {
-            conn.rollback();
-            return false;
-          }
-          UUID id = rows.getObject(1, UUID.class);
-          try {
-            publisher.send(rows.getString(2), rows.getString(4));
-            try (var ack =
-                conn.prepareStatement(
-                    "UPDATE payment_outbox SET published_at=clock_timestamp() WHERE id=?")) {
-              ack.setObject(1, id);
-              ack.executeUpdate();
+          if (rows.next()) {
+            found = true;
+            UUID id = rows.getObject(1, UUID.class);
+            try {
+              publisher.send(rows.getString(2), rows.getString(4));
+              try (var ack =
+                  conn.prepareStatement(
+                      "UPDATE payment_outbox SET published_at=clock_timestamp() WHERE id=?")) {
+                ack.setObject(1, id);
+                ack.executeUpdate();
+              }
+            } catch (IOException failure) {
+              int attempts = rows.getInt(3);
+              long delay =
+                  ThreadLocalRandom.current().nextLong(500, 1001) * (1L << Math.min(6, attempts));
+              try (var retry =
+                  conn.prepareStatement(
+                      "UPDATE payment_outbox SET attempts=attempts+1, retry_at=clock_timestamp()+? * interval '1 millisecond' WHERE id=?")) {
+                retry.setLong(1, delay);
+                retry.setObject(2, id);
+                retry.executeUpdate();
+              }
+              LOG.warning("Outbox send failed for event " + id + " retry in " + delay + " ms");
             }
-          } catch (IOException failure) {
-            int attempts = rows.getInt(3);
-            long delay =
-                ThreadLocalRandom.current().nextLong(500, 1001) * (1L << Math.min(6, attempts));
-            try (var retry =
-                conn.prepareStatement(
-                    "UPDATE payment_outbox SET attempts=attempts+1, retry_at=clock_timestamp()+? * interval '1 millisecond' WHERE id=?")) {
-              retry.setLong(1, delay);
-              retry.setObject(2, id);
-              retry.executeUpdate();
-            }
-            LOG.warning("Outbox send failed for event " + id + " retry in " + delay + " ms");
           }
-          conn.commit();
-          return true;
         }
+        conn.commit();
       } catch (SQLException | RuntimeException | InterruptedException e) {
         conn.rollback();
         throw e;
       }
     }
+    return found;
   }
 
   @Override

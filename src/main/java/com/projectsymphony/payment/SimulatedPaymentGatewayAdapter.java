@@ -4,7 +4,8 @@ import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
-public final class SimulatedPaymentGatewayAdapter implements PaymentProvider {
+public final class SimulatedPaymentGatewayAdapter
+    implements PaymentProvider, PaymentProvider.Reversal {
   private final boolean approve;
   private final long latencyMillis;
   private final double failureRate;
@@ -14,12 +15,21 @@ public final class SimulatedPaymentGatewayAdapter implements PaymentProvider {
   }
 
   public SimulatedPaymentGatewayAdapter(boolean approve, long latencyMillis, double failureRate) {
-    if (latencyMillis < 0 || latencyMillis > 30_000 || failureRate < 0 || failureRate > 1) {
+    if (latencyMillis < 0
+        || latencyMillis > 30_000
+        || !Double.isFinite(failureRate)
+        || failureRate < 0
+        || failureRate > 1) {
       throw new IllegalArgumentException("simulator latency/failure rate out of range");
     }
     this.approve = approve;
     this.latencyMillis = latencyMillis;
     this.failureRate = failureRate;
+  }
+
+  @Override
+  public String voidAuthorization(String paymentId) {
+    return "void-" + Objects.requireNonNull(paymentId);
   }
 
   @Override

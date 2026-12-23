@@ -14,13 +14,14 @@ fmt:
 fmt-check:
 	$(MVN) spotless:check
 lint:
-	$(MVN) checkstyle:check
+	$(MVN) checkstyle:check pmd:check
 typecheck:
-	$(MVN) -DskipTests compile
+	$(MVN) clean compile spotbugs:check
 test:
 	$(MVN) test
 test-integration:
-	PAYMENT_DATABASE_URL="$(PAYMENT_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) '-Dtest=*IT' test
+	PAYMENT_DATABASE_URL="$(PAYMENT_DATABASE_URL)" REDIS_URL="$${REDIS_URL:-redis://127.0.0.1:6379}" $(MVN) jacoco:prepare-agent '-Dtest=*Test,*IT' test jacoco:report jacoco:check
+	test -s target/site/jacoco/jacoco.xml
 build:
 	$(MVN) -DskipTests package
 scan:

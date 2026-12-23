@@ -1,68 +1,128 @@
 package com.projectsymphony.payment;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.Strictness;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.logging.Logger;
+import org.jspecify.annotations.Nullable;
 
 public final class Main {
   private static final Logger LOG = Logger.getLogger(Main.class.getName());
 
   private Main() {}
 
+  private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+
   private static final ConcurrentHashMap<String, String> PAYMENTS = new ConcurrentHashMap<>();
 
   public static void main(String[] args) throws IOException {
-    Config config = Config.fromEnvironment();
-    String databaseUrl = System.getenv("PAYMENT_DATABASE_URL");
-    PostgresPaymentRepository repository =
+    var service = launch(Config.fromEnvironment(), System.getenv());
+    Runtime.getRuntime().addShutdownHook(new Thread(service::close));
+    LOG.info("payment service started");
+  }
+
+  record Service(
+      HttpServer server,
+      @Nullable BookingConsumer consumer,
+      @Nullable OutboxRelay relay,
+      @Nullable PostgresPaymentRepository repository)
+      implements AutoCloseable {
+    @Override
+    public void close() {
+      try (repository;
+          relay;
+          consumer) {
+        server.stop(1);
+      }
+    }
+  }
+
+  private static void abortStartup(
+      @Nullable PostgresPaymentRepository repository,
+      @Nullable OutboxRelay relay,
+      @Nullable BookingConsumer consumer,
+      Exception cause) {
+    try (repository;
+        relay;
+        consumer) {
+      LOG.warning("Payment startup failed, releasing resources");
+    } catch (RuntimeException cleanup) {
+      cause.addSuppressed(cleanup);
+    }
+  }
+
+  static Service launch(Config config, java.util.Map<String, String> env) throws IOException {
+    String databaseUrl = env.get("PAYMENT_DATABASE_URL");
+    String brokers = env.get("KAFKA_BOOTSTRAP_SERVERS");
+    String prefix = env.getOrDefault("SAGA_TOPIC_PREFIX", "");
+    boolean sagaMode = brokers != null && !brokers.isBlank();
+    if (sagaMode) {
+      BookingConsumer.validatePrefix(prefix);
+    }
+    var repository =
         databaseUrl == null || databaseUrl.isBlank()
             ? null
-            : new PostgresPaymentRepository(databaseUrl, System.getenv("REDIS_URL"));
-    var relay =
-        OutboxRelay.start(
-            repository == null ? null : repository.dataSource(),
-            System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
-    HttpServer server = start(config, repository);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  server.stop(1);
-                  if (relay != null) {
-                    relay.close();
-                  }
-                  if (repository != null) {
-                    repository.close();
-                  }
-                }));
-    LOG.info("payment service started");
+            : new PostgresPaymentRepository(databaseUrl, env.get("REDIS_URL"), sagaMode);
+    OutboxRelay relay = null;
+    BookingConsumer consumer = null;
+    try {
+      relay =
+          OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
+      if (sagaMode) {
+        var simulator =
+            new SimulatedPaymentGatewayAdapter(
+                config.simulatorApproval(),
+                config.simulatorLatencyMs(),
+                config.simulatorFailureRate());
+        consumer =
+            new BookingConsumer(
+                java.util.Objects.requireNonNull(brokers),
+                prefix,
+                new PaymentSaga(
+                    java.util.Objects.requireNonNull(repository).dataSource(),
+                    simulator,
+                    simulator));
+      }
+      return new Service(start(config, repository, consumer), consumer, relay, repository);
+    } catch (IOException | RuntimeException failure) {
+      abortStartup(repository, relay, consumer, failure);
+      throw failure;
+    }
   }
 
   static HttpServer start(Config config) throws IOException {
     return start(config, null);
   }
 
-  static HttpServer start(Config config, PostgresPaymentRepository repository) throws IOException {
+  static HttpServer start(Config config, @Nullable PostgresPaymentRepository repository)
+      throws IOException {
+    return start(config, repository, null);
+  }
+
+  private static HttpServer start(
+      Config config,
+      @Nullable PostgresPaymentRepository repository,
+      @Nullable BookingConsumer consumer)
+      throws IOException {
     HttpServer server =
         HttpServer.create(
-            new InetSocketAddress(
-                config.httpAddress().substring(1).isEmpty()
-                    ? 8080
-                    : Integer.parseInt(config.httpAddress().substring(1))),
-            0);
-    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            new InetSocketAddress(Integer.parseInt(config.httpAddress().substring(1))), 0);
+    server.setExecutor(Thread.ofVirtual()::start);
     server.createContext("/health", exchange -> respond(exchange, 200, "{\"status\":\"ok\"}"));
     server.createContext(
         "/ready",
         exchange -> {
-          boolean ready = repository == null || repository.ready();
+          boolean ready =
+              (repository == null || repository.ready()) && (consumer == null || consumer.active());
           respond(
               exchange,
               ready ? 200 : 503,
@@ -79,9 +139,24 @@ public final class Main {
             respond(exchange, 405, "{\"error\":\"method_not_allowed\"}");
             return;
           }
-          String body =
-              new String(
-                  readBounded(exchange.getRequestBody()), java.nio.charset.StandardCharsets.UTF_8);
+          byte[] bytes = exchange.getRequestBody().readNBytes(8193);
+          if (bytes.length > 8192) {
+            respond(exchange, 413, "{\"error\":\"body_too_large\"}");
+            return;
+          }
+          JsonObject body;
+          try {
+            body =
+                JSON.fromJson(
+                    new String(bytes, java.nio.charset.StandardCharsets.UTF_8), JsonObject.class);
+          } catch (JsonParseException invalid) {
+            respond(exchange, 400, "{\"error\":\"invalid_json\"}");
+            return;
+          }
+          if (body == null) {
+            respond(exchange, 400, "{\"error\":\"invalid_json\"}");
+            return;
+          }
           String paymentId = jsonString(body, "paymentId");
           String currency = jsonString(body, "currency");
           Long amount = jsonLong(body, "amountMinor");
@@ -91,6 +166,7 @@ public final class Main {
               || currency == null
               || !currency.matches("[A-Z]{3}")
               || amount == null
+              || amount > 9007199254740991L
               || amount <= 0) {
             respond(exchange, 400, "{\"error\":\"invalid_payment_intent\"}");
             return;
@@ -142,17 +218,18 @@ public final class Main {
                     new PaymentProvider.AuthorizationRequest(paymentId, amount, currency));
             String status = result.approved() ? "authorized" : "declined";
             String response =
-                "{\"id\":\""
-                    + escape(paymentId)
-                    + "\",\"amountMinor\":"
-                    + amount
-                    + ",\"currency\":\""
-                    + currency
-                    + "\",\"status\":\""
-                    + status
-                    + "\",\"providerReference\":\""
-                    + escape(result.providerReference())
-                    + "\"}";
+                JSON.toJson(
+                    java.util.Map.of(
+                        "id",
+                        paymentId,
+                        "amountMinor",
+                        amount,
+                        "currency",
+                        currency,
+                        "status",
+                        status,
+                        "providerReference",
+                        result.providerReference()));
             PAYMENTS.put(paymentId, response);
             respond(exchange, result.approved() ? 201 : 402, response);
           } catch (IllegalStateException exception) {
@@ -188,33 +265,22 @@ public final class Main {
     return server;
   }
 
-  private static byte[] readBounded(InputStream input) throws IOException {
-    byte[] bytes = input.readNBytes(8193);
-    if (bytes.length > 8192) {
-      throw new IOException("request body too large");
-    }
-    return bytes;
+  private static @Nullable String jsonString(JsonObject body, String key) {
+    var value = body.get(key);
+    return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+        ? value.getAsString()
+        : null;
   }
 
-  private static String jsonString(String body, String key) {
-    var matcher =
-        java.util.regex.Pattern.compile("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"\\\\]*)\\\"")
-            .matcher(body);
-    return matcher.find() ? matcher.group(1) : null;
-  }
-
-  private static Long jsonLong(String body, String key) {
-    var matcher =
-        java.util.regex.Pattern.compile("\\\"" + key + "\\\"\\s*:\\s*([0-9]+)").matcher(body);
-    try {
-      return matcher.find() ? Long.parseLong(matcher.group(1)) : null;
-    } catch (NumberFormatException exception) {
+  private static @Nullable Long jsonLong(JsonObject body, String key) {
+    var value = body.get(key);
+    if (value == null
+        || !value.isJsonPrimitive()
+        || !value.getAsJsonPrimitive().isNumber()
+        || !value.getAsString().matches("[0-9]{1,16}")) {
       return null;
     }
-  }
-
-  private static String escape(String value) {
-    return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    return Long.parseLong(value.getAsString());
   }
 
   private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body)

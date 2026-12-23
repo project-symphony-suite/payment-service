@@ -19,14 +19,14 @@ After starting the platform PostgreSQL profile, apply or inspect the owned schem
 ## Endpoints
 
 - `GET /health`: process health.
-- `GET /ready`: process and configured PostgreSQL readiness.
+- `GET /ready`: process, configured PostgreSQL readiness and Kafka worker liveness.
 - `GET /metrics`: Prometheus text exposition.
 - `POST /v1/payments/intents`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "paymentId", "bookingId", "customerUserId", "amountMinor", "currency" }`. IDs are UUIDs. The memory adapter accepts the original `paymentId`, `amountMinor`, and `currency` fields.
 - `GET /v1/payments/{paymentId}`: reads the payment record.
 
 Responses include `X-Request-ID`. Logs are structured JSON records.
 
-The intent, simulated authorization transaction, ledger entry and idempotency result commit together. Reusing a key with different input returns `409`; Redis caches results for 300 seconds and falls back to PostgreSQL on outage or expiry. Real provider reconciliation and the booking saga remain Phase 6 work.
+The intent, simulated authorization transaction, ledger entry and idempotency result commit together. Reusing a key with different input returns `409`; Redis caches results for 300 seconds and falls back to PostgreSQL on outage or expiry. Idempotent replays reproduce the original response. Read the payment resource for the current status after compensation.
 
 ## Quality commands
 
@@ -71,3 +71,30 @@ FROM payment_outbox WHERE published_at IS NULL;
 ```
 
 For `make test-integration`, use a disposable migrated database without a competing relay, Redis, and a Kafka broker with topic creation and deletion allowed (default localhost port 9092). The suite creates unique topics, rolls back a transition, injects broker failure, interrupts checkpointing after a real acknowledgement and verifies identical replay before cleanup. GitHub provisions all three dependencies for each run.
+
+## Phase 6 booking saga
+
+Run the new migration before starting the worker. Apply the platform's topic provisioning and ensure `ps.booking.v1`, `ps.payment.v1` and `ps.payment.v1.saga.dlq` exist. With `PAYMENT_DATABASE_URL` set, `KAFKA_BOOTSTRAP_SERVERS=localhost:9092 make run` starts the HTTP service, outbox relay and booking consumer. An optional `SAGA_TOPIC_PREFIX` prepends the same literal prefix to every Kafka topic and the group for isolated drills. Use an isolated database with each prefix since the outbox belongs to one deployment.
+
+- The `ps.payment.v1.saga` group reads from the earliest available offset on first use. A valid booking creation carries an amount, currency, payment UUID and expiry. Historical events without saga fields and confirmations need no action. A creation already past its deadline creates a durable closed marker. Replaying an existing payment after its original deadline leaves the decision intact.
+- When Kafka is configured, only validated events can initiate authorization. HTTP requests can replay a matching payment with an idempotency key. An unmatched request returns 409, including a request racing ahead of the creation event. In standalone database mode HTTP may create one intent per booking. The memory adapter is only for isolated demonstrations.
+- A PostgreSQL transaction serializes each booking and binds its customer and payment identifiers. Inbox ID, intent, simulator transaction, ledger and outcome event commit atomically. A declined authorization emits `payment.failed` without an authorization ledger entry.
+- Cancellation or expiry before creation blocks subsequent authorization. After approval the same event voids the authorization, marks the intent CANCELLED, appends one negative ADJUSTMENT and emits `payment.voided`. A late approval converges via Booking's terminal event. Only simulated operations are supported.
+- The consumer commits offsets after the database commits or after Kafka acknowledges a rejected event on the DLQ. The DLQ records only source coordinates and a reason. Diagnose malformed records or conflicting identifiers while the source record is retained. Dependency errors leave the offset uncommitted and rejoin with capped exponential jitter. Investigate consumer lag and restore the unavailable dependency before retention expires. Offset replay is safe because each event and booking decision is durable.
+
+The migration retains historical intent rows. A partial unique index applies to new writes. Stop the worker before rollback and preserve its tables for recovery. Prefer a forward migration in shared environments. `make check test-integration` exercises the event contract, concurrent delivery, deadline replay, reordered expiry, retry after provider failure, DLQ acknowledgement, and balanced compensation on isolated Kafka topics and synthetic PostgreSQL rows.
+
+## Runtime safety checks
+
+
+The required GitHub pull request job runs `make check test-integration` on Java 21.
+The clean compiler pass enables Error Prone and NullAway for service and test code.
+Mark optional references with JSpecify `@Nullable` and handle them before use.
+SpotBugs and PMD check production code alongside Checkstyle and Spotless.
+
+The integration target runs unit and integration tests together against the migrated
+database, Redis and Kafka. JaCoCo requires over 95% coverage for both lines and branches
+across the service. Open `target/site/jacoco/index.html` to inspect missed branches.
+The tests include malformed HTTP and event data, database outages and concurrent
+idempotency requests. These checks reduce risk. New runtime failures still need a
+regression test for the specific inputs and timing involved.

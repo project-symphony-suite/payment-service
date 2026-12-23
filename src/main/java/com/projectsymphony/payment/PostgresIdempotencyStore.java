@@ -12,6 +12,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Base64;
 import java.util.HexFormat;
+import org.jspecify.annotations.Nullable;
 import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.exceptions.JedisException;
 
@@ -22,7 +23,7 @@ import redis.clients.jedis.exceptions.JedisException;
 final class PostgresIdempotencyStore implements AutoCloseable {
   private static final int CACHE_TTL_SECONDS = 300;
   private final HikariDataSource pool;
-  private final RedisClient cache;
+  private final @Nullable RedisClient cache;
 
   record Result(int status, String body) {}
 
@@ -35,20 +36,31 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     private static final long serialVersionUID = 1L;
   }
 
-  PostgresIdempotencyStore(String databaseUrl, String redisUrl) {
+  PostgresIdempotencyStore(String databaseUrl, @Nullable String redisUrl) {
     this(databaseUrl, redisUrl, CACHE_TTL_SECONDS);
   }
 
-  PostgresIdempotencyStore(String databaseUrl, String redisUrl, int cacheTtlSeconds) {
+  PostgresIdempotencyStore(String databaseUrl, @Nullable String redisUrl, int cacheTtlSeconds) {
     if (cacheTtlSeconds < 1) {
       throw new IllegalArgumentException("cache TTL must be positive");
     }
     this.cacheTtlSeconds = cacheTtlSeconds;
+    pool = new HikariDataSource(connectionConfig(databaseUrl));
+    try {
+      cache =
+          redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
+    } catch (RuntimeException failure) {
+      pool.close();
+      throw failure;
+    }
+  }
+
+  static HikariConfig connectionConfig(String databaseUrl) {
     URI uri = URI.create(databaseUrl);
     if (!"postgres".equals(uri.getScheme()) && !"postgresql".equals(uri.getScheme())) {
       throw new IllegalArgumentException("database URL must use postgres or postgresql");
     }
-    if (uri.getHost() == null || uri.getPath() == null || uri.getUserInfo() == null) {
+    if (uri.getHost() == null || uri.getPath().length() < 2 || uri.getUserInfo() == null) {
       throw new IllegalArgumentException(
           "database URL must include host, database, and credentials");
     }
@@ -67,9 +79,7 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     config.setMaximumPoolSize(5);
     config.setConnectionTimeout(2000);
     config.setPoolName("payment-idempotency");
-    pool = new HikariDataSource(config);
-    cache =
-        redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
+    return config;
   }
 
   private final int cacheTtlSeconds;
@@ -95,31 +105,20 @@ final class PostgresIdempotencyStore implements AutoCloseable {
           lock.setString(1, key);
           lock.execute();
         }
-        try (PreparedStatement lookup =
-            connection.prepareStatement(
-                "SELECT request_hash, response_status, response_body FROM idempotency_records WHERE idempotency_key = ?")) {
-          lookup.setString(1, key);
-          try (ResultSet rows = lookup.executeQuery()) {
-            if (rows.next()) {
-              if (!fingerprint.equals(rows.getString(1))) {
-                throw new Conflict();
-              }
-              result = new Result(rows.getInt(2), rows.getString(3));
-              connection.commit();
-              writeCache(cacheKey, fingerprint, result);
-              return result;
-            }
+        Result replay = previous(connection, key, fingerprint);
+        if (replay != null) {
+          result = replay;
+        } else {
+          result = work.execute(connection);
+          try (PreparedStatement insert =
+              connection.prepareStatement(
+                  "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
+            insert.setString(1, key);
+            insert.setString(2, fingerprint);
+            insert.setInt(3, result.status());
+            insert.setString(4, result.body());
+            insert.executeUpdate();
           }
-        }
-        result = work.execute(connection);
-        try (PreparedStatement insert =
-            connection.prepareStatement(
-                "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
-          insert.setString(1, key);
-          insert.setString(2, fingerprint);
-          insert.setInt(3, result.status());
-          insert.setString(4, result.body());
-          insert.executeUpdate();
         }
         connection.commit();
       } catch (SQLException | RuntimeException exception) {
@@ -131,7 +130,26 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     return result;
   }
 
-  private Result readCache(String key, String fingerprint) {
+  private static @Nullable Result previous(Connection connection, String key, String fingerprint)
+      throws SQLException {
+    Result replay = null;
+    try (PreparedStatement lookup =
+        connection.prepareStatement(
+            "SELECT request_hash, response_status, response_body FROM idempotency_records WHERE idempotency_key = ?")) {
+      lookup.setString(1, key);
+      try (ResultSet rows = lookup.executeQuery()) {
+        if (rows.next()) {
+          if (!fingerprint.equals(rows.getString(1))) {
+            throw new Conflict();
+          }
+          replay = new Result(rows.getInt(2), rows.getString(3));
+        }
+      }
+    }
+    return replay;
+  }
+
+  private @Nullable Result readCache(String key, String fingerprint) {
     if (cache == null) {
       return null;
     }
@@ -164,7 +182,8 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     try {
       cache.setex(key, cacheTtlSeconds, fingerprint + "|" + result.status() + "|" + body);
     } catch (JedisException exception) {
-      // A cache outage must not change the committed PostgreSQL result.
+      java.util.logging.Logger.getLogger(PostgresIdempotencyStore.class.getName())
+          .warning("Cache write failed after database commit");
     }
   }
 
