@@ -23,6 +23,7 @@ final class PaymentPersistenceIT {
           "Integration test requires PAYMENT_DATABASE_URL and REDIS_URL");
     }
     UUID payment = UUID.randomUUID();
+    UUID declined = UUID.randomUUID();
     UUID booking = UUID.randomUUID();
     UUID customer = UUID.randomUUID();
     String key = "phase4-payment-" + UUID.randomUUID();
@@ -56,6 +57,24 @@ final class PaymentPersistenceIT {
                   HttpResponse.BodyHandlers.ofString());
           assertEquals(200, read.statusCode());
           assertEquals(first.body(), read.body());
+          OutboxProbe.rollback(
+              repository.dataSource(),
+              payment,
+              "UPDATE payment_intents SET status='FAILED' WHERE id=?");
+          OutboxProbe.verify(repository.dataSource(), payment, booking, "payment.authorized", null);
+          assertEquals(
+              402,
+              repository
+                  .authorize(
+                      key + "-decline",
+                      declined,
+                      booking,
+                      customer,
+                      1250,
+                      "USD",
+                      request -> new PaymentProvider.Authorization("test-failure", false))
+                  .status());
+          OutboxProbe.verify(repository.dataSource(), declined, booking, "payment.failed", null);
           try (Connection connection = repository.dataSource().getConnection();
               PreparedStatement query =
                   connection.prepareStatement(
@@ -71,6 +90,15 @@ final class PaymentPersistenceIT {
         }
       } finally {
         try (Connection connection = repository.dataSource().getConnection()) {
+          execute(connection, "DELETE FROM payment_outbox WHERE aggregate_id=?", payment);
+          execute(connection, "DELETE FROM payment_outbox WHERE aggregate_id=?", declined);
+          execute(
+              connection, "DELETE FROM payment_transactions WHERE payment_intent_id=?", declined);
+          execute(connection, "DELETE FROM payment_intents WHERE id=?", declined);
+          execute(
+              connection,
+              "DELETE FROM idempotency_records WHERE idempotency_key=?",
+              key + "-decline");
           execute(connection, "DELETE FROM ledger_entries WHERE payment_intent_id = ?", payment);
           execute(
               connection, "DELETE FROM payment_transactions WHERE payment_intent_id = ?", payment);
