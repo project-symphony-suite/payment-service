@@ -24,7 +24,7 @@ final class RuntimeSafetyIT {
       PostgresIdempotencyStore.Work work =
           connection ->
               new PostgresIdempotencyStore.Result(201, Integer.toString(calls.incrementAndGet()));
-      for (String bad : java.util.List.of(" ", "x".repeat(201))) {
+      for (String bad : new String[] {null, " ", "x".repeat(201)}) {
         assertThrows(IllegalArgumentException.class, () -> store.execute(bad, "request", work));
       }
       try {

@@ -120,6 +120,11 @@ final class PaymentSagaIT {
     saga.accept(event("booking.expired", null));
     saga.accept(event("booking.created", Instant.now().plusSeconds(60)));
     assertTrue(repository.find(payment).body().contains("cancelled"));
+    assertThrows(
+        PostgresIdempotencyStore.Conflict.class,
+        () ->
+            repository.authorize(
+                "closed-" + booking, payment, booking, user, 1250, "USD", simulator));
     assertEquals(1, calls.get());
     assertEquals(
         0, count("SELECT sum(amount_minor) FROM ledger_entries WHERE payment_intent_id=?"));
@@ -135,7 +140,24 @@ final class PaymentSagaIT {
 
   @Test
   void expiredBeforeCreationBlocksAuthorization() throws Exception {
-    saga.accept(event("booking.expired", null));
+    var expired = event("booking.expired", null);
+    saga.accept(expired);
+    var wrongCustomer =
+        new BookingEvent(
+            UUID.randomUUID(),
+            "booking.expired",
+            booking,
+            UUID.randomUUID(),
+            payment,
+            0,
+            null,
+            null);
+    var changedType =
+        new BookingEvent(
+            expired.eventId(), "booking.cancelled", booking, user, payment, 0, null, null);
+    for (var conflict : List.of(wrongCustomer, changedType)) {
+      assertThrows(PostgresIdempotencyStore.Conflict.class, () -> saga.accept(conflict));
+    }
     saga.accept(event("booking.created", Instant.now().plusSeconds(60)));
     assertEquals(0, calls.get());
     assertEquals(404, repository.find(payment).status());
@@ -144,6 +166,14 @@ final class PaymentSagaIT {
   @Test
   void staleCreationSkipsAuthorization() throws Exception {
     saga.accept(event("booking.created", Instant.EPOCH));
+    try (var standalone =
+        new PostgresPaymentRepository(System.getenv("PAYMENT_DATABASE_URL"), null)) {
+      for (String key : List.of("saga:" + booking, "manual-" + booking)) {
+        assertThrows(
+            PostgresIdempotencyStore.Conflict.class,
+            () -> standalone.authorize(key, payment, booking, user, 1250, "USD", simulator));
+      }
+    }
     assertEquals(0, calls.get());
     assertEquals(404, repository.find(payment).status());
   }
@@ -186,12 +216,15 @@ final class PaymentSagaIT {
         producer.send(
             booking.toString(),
             BookingEventTest.envelope(booking, payment, user, "booking.expired", 2));
+        producer.send(
+            booking.toString(),
+            BookingEventTest.envelope(booking, payment, user, "booking.confirmed", 2));
         producer.send(booking.toString(), "invalid");
         long limit = System.nanoTime() + Duration.ofSeconds(45).toNanos();
         boolean rejected = false;
         while (!rejected && System.nanoTime() < limit) {
           for (var message : dead.poll(Duration.ofMillis(500))) {
-            assertEquals(source + ":0:3", message.key());
+            assertEquals(source + ":0:4", message.key());
             rejected = true;
           }
         }
@@ -200,9 +233,66 @@ final class PaymentSagaIT {
         assertEquals(2, calls.get());
         assertEquals(2, count("SELECT count(*) FROM payment_outbox WHERE aggregate_id=?"));
         assertTrue(repository.find(payment).body().contains("cancelled"));
+        assertThrows(
+            PostgresIdempotencyStore.Conflict.class,
+            () ->
+                repository.authorize(
+                    "closed-" + booking, payment, booking, user, 1250, "USD", simulator));
       } finally {
         admin.deleteTopics(List.of(source, dlq)).all().get(20, TimeUnit.SECONDS);
       }
+    }
+  }
+
+  @Test
+  void onlyUniqueViolationsAreQuarantined() throws Exception {
+    var record =
+        new org.apache.kafka.clients.consumer.ConsumerRecord<>(
+            "events",
+            2,
+            7L,
+            booking.toString(),
+            BookingEventTest.envelope(booking, payment, user, "booking.created", 1));
+    var rejected = new java.util.ArrayList<String>();
+    EventPublisher sink = (key, value) -> rejected.add(key);
+    var unavailable = new java.sql.SQLException("unavailable", "08006");
+    var failure =
+        assertThrows(
+            java.sql.SQLException.class,
+            () ->
+                BookingConsumer.process(
+                    record,
+                    event -> {
+                      throw unavailable;
+                    },
+                    sink));
+    assertEquals(unavailable, failure);
+    assertTrue(rejected.isEmpty());
+    BookingConsumer.process(
+        record,
+        event -> {
+          throw new java.sql.SQLException("duplicate", "23505");
+        },
+        sink);
+    assertEquals(List.of("events:2:7"), rejected);
+    assertThrows(
+        java.io.IOException.class,
+        () ->
+            BookingConsumer.process(
+                record,
+                event -> {
+                  throw new PostgresIdempotencyStore.Conflict();
+                },
+                (k, v) -> {
+                  throw new java.io.IOException("no DLQ acknowledgement");
+                }));
+  }
+
+  @Test
+  void failedPublicationIsVisibleToRelay() {
+    String broker = System.getenv().getOrDefault("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092");
+    try (var publisher = new KafkaPublisher(broker, "invalid topic")) {
+      assertThrows(java.io.IOException.class, () -> publisher.send("key", "event"));
     }
   }
 }

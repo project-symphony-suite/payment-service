@@ -45,6 +45,17 @@ final class PostgresIdempotencyStore implements AutoCloseable {
       throw new IllegalArgumentException("cache TTL must be positive");
     }
     this.cacheTtlSeconds = cacheTtlSeconds;
+    pool = new HikariDataSource(connectionConfig(databaseUrl));
+    try {
+      cache =
+          redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
+    } catch (RuntimeException failure) {
+      pool.close();
+      throw failure;
+    }
+  }
+
+  static HikariConfig connectionConfig(String databaseUrl) {
     URI uri = URI.create(databaseUrl);
     if (!"postgres".equals(uri.getScheme()) && !"postgresql".equals(uri.getScheme())) {
       throw new IllegalArgumentException("database URL must use postgres or postgresql");
@@ -68,14 +79,7 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     config.setMaximumPoolSize(5);
     config.setConnectionTimeout(2000);
     config.setPoolName("payment-idempotency");
-    pool = new HikariDataSource(config);
-    try {
-      cache =
-          redisUrl == null || redisUrl.isBlank() ? null : RedisClient.create(URI.create(redisUrl));
-    } catch (RuntimeException failure) {
-      pool.close();
-      throw failure;
-    }
+    return config;
   }
 
   private final int cacheTtlSeconds;
@@ -101,31 +105,20 @@ final class PostgresIdempotencyStore implements AutoCloseable {
           lock.setString(1, key);
           lock.execute();
         }
-        try (PreparedStatement lookup =
-            connection.prepareStatement(
-                "SELECT request_hash, response_status, response_body FROM idempotency_records WHERE idempotency_key = ?")) {
-          lookup.setString(1, key);
-          try (ResultSet rows = lookup.executeQuery()) {
-            if (rows.next()) {
-              if (!fingerprint.equals(rows.getString(1))) {
-                throw new Conflict();
-              }
-              result = new Result(rows.getInt(2), rows.getString(3));
-              connection.commit();
-              writeCache(cacheKey, fingerprint, result);
-              return result;
-            }
+        Result replay = previous(connection, key, fingerprint);
+        if (replay != null) {
+          result = replay;
+        } else {
+          result = work.execute(connection);
+          try (PreparedStatement insert =
+              connection.prepareStatement(
+                  "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
+            insert.setString(1, key);
+            insert.setString(2, fingerprint);
+            insert.setInt(3, result.status());
+            insert.setString(4, result.body());
+            insert.executeUpdate();
           }
-        }
-        result = work.execute(connection);
-        try (PreparedStatement insert =
-            connection.prepareStatement(
-                "INSERT INTO idempotency_records (idempotency_key, request_hash, response_status, response_body) VALUES (?, ?, ?, ?)")) {
-          insert.setString(1, key);
-          insert.setString(2, fingerprint);
-          insert.setInt(3, result.status());
-          insert.setString(4, result.body());
-          insert.executeUpdate();
         }
         connection.commit();
       } catch (SQLException | RuntimeException exception) {
@@ -135,6 +128,25 @@ final class PostgresIdempotencyStore implements AutoCloseable {
     }
     writeCache(cacheKey, fingerprint, result);
     return result;
+  }
+
+  private static @Nullable Result previous(Connection connection, String key, String fingerprint)
+      throws SQLException {
+    Result replay = null;
+    try (PreparedStatement lookup =
+        connection.prepareStatement(
+            "SELECT request_hash, response_status, response_body FROM idempotency_records WHERE idempotency_key = ?")) {
+      lookup.setString(1, key);
+      try (ResultSet rows = lookup.executeQuery()) {
+        if (rows.next()) {
+          if (!fingerprint.equals(rows.getString(1))) {
+            throw new Conflict();
+          }
+          replay = new Result(rows.getInt(2), rows.getString(3));
+        }
+      }
+    }
+    return replay;
   }
 
   private @Nullable Result readCache(String key, String fingerprint) {

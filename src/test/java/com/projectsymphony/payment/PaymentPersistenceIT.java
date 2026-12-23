@@ -75,6 +75,30 @@ final class PaymentPersistenceIT {
                       "USD",
                       request -> new PaymentProvider.Authorization("test-failure", false))
                   .status());
+          assertTrue(repository.find(declined).body().contains("declined"));
+          assertEquals(
+              409,
+              post(
+                      client,
+                      port,
+                      key + "-collision",
+                      body.replace(booking.toString(), UUID.randomUUID().toString()))
+                  .statusCode());
+          try (var conn = repository.dataSource().getConnection()) {
+            assertEquals(
+                402,
+                java.util.Objects.requireNonNull(
+                        PostgresPaymentRepository.lookup(
+                            conn, declinedBooking, declined, customer, 1250, "USD"))
+                    .status());
+            for (String mismatch :
+                java.util.List.of(
+                    body.replace(customer.toString(), UUID.randomUUID().toString()),
+                    body.replace("USD", "EUR"),
+                    body.replace("1250", "1200"))) {
+              assertEquals(409, post(client, port, key + "-different", mismatch).statusCode());
+            }
+          }
           OutboxProbe.verify(
               repository.dataSource(), declined, declinedBooking, "payment.failed", null);
           try (Connection connection = repository.dataSource().getConnection();

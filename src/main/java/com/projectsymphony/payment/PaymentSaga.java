@@ -84,15 +84,17 @@ final class PaymentSaga {
   }
 
   private static boolean reserve(Connection c, BookingEvent event) throws SQLException {
+    boolean reserved;
     try (var insert =
         c.prepareStatement(
             "INSERT INTO payment_inbox (event_id, booking_id, event_type) VALUES (?,?,?) ON CONFLICT DO NOTHING")) {
       insert.setObject(1, event.eventId());
       insert.setObject(2, event.bookingId());
       insert.setString(3, event.type());
-      if (insert.executeUpdate() == 1) {
-        return true;
-      }
+      reserved = insert.executeUpdate() == 1;
+    }
+    if (reserved) {
+      return true;
     }
     try (var query =
         c.prepareStatement(
@@ -125,15 +127,13 @@ final class PaymentSaga {
       update.setObject(2, event.bookingId());
       update.setObject(3, event.customerId());
       try (var rows = update.executeQuery()) {
-        if (!rows.next()) {
-          return;
-        }
-        long amount = rows.getLong(1);
-        String currency = rows.getString(2);
-        String reference = reversal.voidAuthorization(event.paymentId().toString());
-        try (var adjustment =
-            c.prepareStatement(
-                """
+        if (rows.next()) {
+          long amount = rows.getLong(1);
+          String currency = rows.getString(2);
+          String reference = reversal.voidAuthorization(event.paymentId().toString());
+          try (var adjustment =
+              c.prepareStatement(
+                  """
           WITH reversal AS (
             INSERT INTO payment_transactions(payment_intent_id,operation,status,amount_minor,provider_name,provider_reference)
             VALUES (?,'VOID','SUCCEEDED',?,'simulated',?) RETURNING payment_intent_id,id,amount_minor
@@ -141,11 +141,12 @@ final class PaymentSaga {
           INSERT INTO ledger_entries(payment_intent_id,transaction_id,entry_type,amount_minor,currency)
           SELECT payment_intent_id,id,'ADJUSTMENT',-amount_minor,? FROM reversal
           """)) {
-          adjustment.setObject(1, event.paymentId());
-          adjustment.setLong(2, amount);
-          adjustment.setString(3, reference);
-          adjustment.setString(4, currency);
-          adjustment.executeUpdate();
+            adjustment.setObject(1, event.paymentId());
+            adjustment.setLong(2, amount);
+            adjustment.setString(3, reference);
+            adjustment.setString(4, currency);
+            adjustment.executeUpdate();
+          }
         }
       }
     }

@@ -22,10 +22,14 @@ final class BookingConsumer implements AutoCloseable {
   private final Thread worker;
   private volatile boolean stopping;
 
-  BookingConsumer(String brokers, String prefix, PaymentSaga saga) {
+  static void validatePrefix(String prefix) {
     if (!prefix.matches("[a-zA-Z0-9._-]{0,180}")) {
       throw new IllegalArgumentException("Invalid topic prefix");
     }
+  }
+
+  BookingConsumer(String brokers, String prefix, PaymentSaga saga) {
+    validatePrefix(prefix);
     this.saga = saga;
     String group = prefix + "ps.payment.v1.saga";
     consumer =
@@ -57,7 +61,7 @@ final class BookingConsumer implements AutoCloseable {
     while (!stopping) {
       try {
         for (var record : consumer.poll(Duration.ofMillis(500))) {
-          process(record);
+          process(record, saga::accept, dead);
           consumer.commitSync(Duration.ofSeconds(8));
           attempt = 0;
         }
@@ -88,24 +92,29 @@ final class BookingConsumer implements AutoCloseable {
     }
   }
 
-  private void process(ConsumerRecord<String, String> record)
+  @FunctionalInterface
+  interface Handler {
+    void accept(BookingEvent event) throws SQLException;
+  }
+
+  static void process(ConsumerRecord<String, String> record, Handler handler, EventPublisher dead)
       throws SQLException, IOException, InterruptedException {
     try {
       BookingEvent event = BookingEvent.decode(record.key(), record.value());
       if (event != null) {
-        saga.accept(event);
+        handler.accept(event);
       }
     } catch (IllegalArgumentException | PostgresIdempotencyStore.Conflict invalid) {
-      poison(record);
+      poison(record, dead);
     } catch (SQLException error) {
       if (!"23505".equals(error.getSQLState())) {
         throw error;
       }
-      poison(record);
+      poison(record, dead);
     }
   }
 
-  private void poison(ConsumerRecord<String, String> record)
+  private static void poison(ConsumerRecord<String, String> record, EventPublisher dead)
       throws IOException, InterruptedException {
     String source = record.topic() + ":" + record.partition() + ":" + record.offset();
     dead.send(
@@ -119,6 +128,9 @@ final class BookingConsumer implements AutoCloseable {
 
   @Override
   public void close() {
+    if (stopping) {
+      return;
+    }
     stopping = true;
     consumer.wakeup();
     worker.interrupt();
