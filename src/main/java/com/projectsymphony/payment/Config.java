@@ -26,11 +26,21 @@ public record Config(
     }
   }
 
+  static boolean parseApproval(String value) {
+    if ("true".equalsIgnoreCase(value)) {
+      return true;
+    }
+    if ("false".equalsIgnoreCase(value)) {
+      return false;
+    }
+    throw new IllegalArgumentException("SIMULATOR_APPROVE must be true or false");
+  }
+
   public static Config fromEnvironment() {
     String address = System.getenv().getOrDefault("HTTP_ADDR", ":8080");
     return new Config(
         address,
-        Boolean.parseBoolean(System.getenv().getOrDefault("SIMULATOR_APPROVE", "true")),
+        parseApproval(System.getenv().getOrDefault("SIMULATOR_APPROVE", "true")),
         Long.parseLong(System.getenv().getOrDefault("SIMULATOR_LATENCY_MS", "0")),
         Double.parseDouble(System.getenv().getOrDefault("SIMULATOR_FAILURE_RATE", "0")));
   }
