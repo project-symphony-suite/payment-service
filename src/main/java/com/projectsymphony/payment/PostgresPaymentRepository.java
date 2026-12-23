@@ -73,6 +73,7 @@ final class PostgresPaymentRepository implements AutoCloseable {
       long amount,
       String currency)
       throws SQLException {
+    PostgresIdempotencyStore.@Nullable Result result;
     try (var q =
         connection.prepareStatement(
             """
@@ -83,27 +84,30 @@ final class PostgresPaymentRepository implements AutoCloseable {
       q.setObject(1, bookingId);
       try (var row = q.executeQuery()) {
         if (!row.next()) {
-          return null;
+          result = null;
+        } else {
+          if (!paymentId.equals(row.getObject(1))
+              || !customerId.equals(row.getObject(2))
+              || row.getLong(3) != amount
+              || !currency.equals(row.getString(4))
+              || !("AUTHORIZED".equals(row.getString(5)) || "FAILED".equals(row.getString(5)))
+              || row.getString(6) == null) {
+            throw new PostgresIdempotencyStore.Conflict();
+          }
+          boolean approved = "AUTHORIZED".equals(row.getString(5));
+          result =
+              new PostgresIdempotencyStore.Result(
+                  approved ? 201 : 402,
+                  json(
+                      paymentId,
+                      amount,
+                      currency,
+                      approved ? "authorized" : "declined",
+                      row.getString(6)));
         }
-        if (!paymentId.equals(row.getObject(1))
-            || !customerId.equals(row.getObject(2))
-            || row.getLong(3) != amount
-            || !currency.equals(row.getString(4))
-            || !("AUTHORIZED".equals(row.getString(5)) || "FAILED".equals(row.getString(5)))
-            || row.getString(6) == null) {
-          throw new PostgresIdempotencyStore.Conflict();
-        }
-        boolean approved = "AUTHORIZED".equals(row.getString(5));
-        return new PostgresIdempotencyStore.Result(
-            approved ? 201 : 402,
-            json(
-                paymentId,
-                amount,
-                currency,
-                approved ? "authorized" : "declined",
-                row.getString(6)));
       }
     }
+    return result;
   }
 
   static PostgresIdempotencyStore.Result createIntent(
@@ -187,6 +191,7 @@ final class PostgresPaymentRepository implements AutoCloseable {
   }
 
   PostgresIdempotencyStore.Result find(UUID id) throws SQLException {
+    PostgresIdempotencyStore.Result result;
     try (Connection connection = operations.dataSource().getConnection();
         PreparedStatement query =
             connection.prepareStatement(
@@ -199,18 +204,22 @@ final class PostgresPaymentRepository implements AutoCloseable {
       query.setObject(1, id);
       try (ResultSet rows = query.executeQuery()) {
         if (!rows.next()) {
-          return new PostgresIdempotencyStore.Result(404, "{\"error\":\"payment_not_found\"}");
+          result = new PostgresIdempotencyStore.Result(404, "{\"error\":\"payment_not_found\"}");
+        } else {
+          String status =
+              switch (rows.getString(3)) {
+                case "AUTHORIZED" -> "authorized";
+                case "CANCELLED" -> "cancelled";
+                default -> "declined";
+              };
+          result =
+              new PostgresIdempotencyStore.Result(
+                  200,
+                  json(id, rows.getLong(1), rows.getString(2).trim(), status, rows.getString(4)));
         }
-        String status =
-            switch (rows.getString(3)) {
-              case "AUTHORIZED" -> "authorized";
-              case "CANCELLED" -> "cancelled";
-              default -> "declined";
-            };
-        return new PostgresIdempotencyStore.Result(
-            200, json(id, rows.getLong(1), rows.getString(2).trim(), status, rows.getString(4)));
       }
     }
+    return result;
   }
 
   boolean ready() {

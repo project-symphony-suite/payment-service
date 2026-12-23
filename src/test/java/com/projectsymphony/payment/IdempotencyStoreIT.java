@@ -33,6 +33,7 @@ final class IdempotencyStoreIT {
         var second = new PostgresIdempotencyStore(databaseUrl, redisUrl, 2);
         var redis = RedisClient.create(URI.create(redisUrl))) {
       try {
+        redis.setex(PostgresIdempotencyStore.cacheKey(key), 60, "malformed");
         var start = new CountDownLatch(1);
         try (var workers = Executors.newFixedThreadPool(2)) {
           Future<PostgresIdempotencyStore.Result> a =

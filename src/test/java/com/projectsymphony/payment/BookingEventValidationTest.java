@@ -47,6 +47,12 @@ final class BookingEventValidationTest {
       copy.addProperty(name, "invalid");
       reject(copy.toString());
     }
+    var mismatch = original.deepCopy();
+    mismatch.addProperty("correlation_id", UUID.randomUUID().toString());
+    reject(mismatch.toString());
+    original.addProperty("event_version", 2);
+    reject(original.toString());
+    original.addProperty("event_version", 1);
     original.addProperty("event_id", "1-1-1-1-1");
     reject(original.toString());
     original.addProperty("event_id", 42);

@@ -93,7 +93,7 @@ Mark optional references with JSpecify `@Nullable` and handle them before use.
 SpotBugs and PMD check production code alongside Checkstyle and Spotless.
 
 The integration target runs unit and integration tests together against the migrated
-database, Redis and Kafka. JaCoCo requires at least 80% line and 75% branch coverage
+database, Redis and Kafka. JaCoCo requires over 95% coverage for both lines and branches
 across the service. Open `target/site/jacoco/index.html` to inspect missed branches.
 The tests include malformed HTTP and event data, database outages and concurrent
 idempotency requests. These checks reduce risk. New runtime failures still need a

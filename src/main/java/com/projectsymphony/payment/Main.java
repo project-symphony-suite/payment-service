@@ -25,48 +25,78 @@ public final class Main {
   private static final ConcurrentHashMap<String, String> PAYMENTS = new ConcurrentHashMap<>();
 
   public static void main(String[] args) throws IOException {
-    Config config = Config.fromEnvironment();
-    String databaseUrl = System.getenv("PAYMENT_DATABASE_URL");
-    String brokers = System.getenv("KAFKA_BOOTSTRAP_SERVERS");
+    var service = launch(Config.fromEnvironment(), System.getenv());
+    Runtime.getRuntime().addShutdownHook(new Thread(service::close));
+    LOG.info("payment service started");
+  }
+
+  record Service(
+      HttpServer server,
+      @Nullable BookingConsumer consumer,
+      @Nullable OutboxRelay relay,
+      @Nullable PostgresPaymentRepository repository)
+      implements AutoCloseable {
+    @Override
+    public void close() {
+      try (repository;
+          relay;
+          consumer) {
+        server.stop(1);
+      }
+    }
+  }
+
+  private static void abortStartup(
+      @Nullable PostgresPaymentRepository repository,
+      @Nullable OutboxRelay relay,
+      @Nullable BookingConsumer consumer,
+      Exception cause) {
+    try (repository;
+        relay;
+        consumer) {
+      LOG.warning("Payment startup failed, releasing resources");
+    } catch (RuntimeException cleanup) {
+      cause.addSuppressed(cleanup);
+    }
+  }
+
+  static Service launch(Config config, java.util.Map<String, String> env) throws IOException {
+    String databaseUrl = env.get("PAYMENT_DATABASE_URL");
+    String brokers = env.get("KAFKA_BOOTSTRAP_SERVERS");
+    String prefix = env.getOrDefault("SAGA_TOPIC_PREFIX", "");
     boolean sagaMode = brokers != null && !brokers.isBlank();
-    @Nullable PostgresPaymentRepository repository =
+    if (sagaMode) {
+      BookingConsumer.validatePrefix(prefix);
+    }
+    var repository =
         databaseUrl == null || databaseUrl.isBlank()
             ? null
-            : new PostgresPaymentRepository(databaseUrl, System.getenv("REDIS_URL"), sagaMode);
-    var relay =
-        OutboxRelay.start(
-            repository == null ? null : repository.dataSource(),
-            System.getenv("KAFKA_BOOTSTRAP_SERVERS"));
-    var simulator =
-        new SimulatedPaymentGatewayAdapter(
-            config.simulatorApproval(), config.simulatorLatencyMs(), config.simulatorFailureRate());
-    var consumer =
-        sagaMode
-            ? new BookingConsumer(
-                brokers,
-                System.getenv().getOrDefault("SAGA_TOPIC_PREFIX", ""),
+            : new PostgresPaymentRepository(databaseUrl, env.get("REDIS_URL"), sagaMode);
+    OutboxRelay relay = null;
+    BookingConsumer consumer = null;
+    try {
+      relay =
+          OutboxRelay.start(repository == null ? null : repository.dataSource(), brokers, prefix);
+      if (sagaMode) {
+        var simulator =
+            new SimulatedPaymentGatewayAdapter(
+                config.simulatorApproval(),
+                config.simulatorLatencyMs(),
+                config.simulatorFailureRate());
+        consumer =
+            new BookingConsumer(
+                java.util.Objects.requireNonNull(brokers),
+                prefix,
                 new PaymentSaga(
                     java.util.Objects.requireNonNull(repository).dataSource(),
                     simulator,
-                    simulator))
-            : null;
-    HttpServer server = start(config, repository, consumer);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(
-                () -> {
-                  server.stop(1);
-                  if (consumer != null) {
-                    consumer.close();
-                  }
-                  if (relay != null) {
-                    relay.close();
-                  }
-                  if (repository != null) {
-                    repository.close();
-                  }
-                }));
-    LOG.info("payment service started");
+                    simulator));
+      }
+      return new Service(start(config, repository, consumer), consumer, relay, repository);
+    } catch (IOException | RuntimeException failure) {
+      abortStartup(repository, relay, consumer, failure);
+      throw failure;
+    }
   }
 
   static HttpServer start(Config config) throws IOException {
