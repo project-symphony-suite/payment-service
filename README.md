@@ -98,3 +98,12 @@ across the service. Open `target/site/jacoco/index.html` to inspect missed branc
 The tests include malformed HTTP and event data, database outages and concurrent
 idempotency requests. These checks reduce risk. New runtime failures still need a
 regression test for the specific inputs and timing involved.
+
+## Currency v1
+
+HTTP and Kafka use the [shared currency catalog](https://github.com/project-symphony-suite/project-symphony/blob/main/contracts/events/currency-v1.json).
+Before migration compare distinct currency values in payment_intents and ledger_entries
+with that snapshot. Reconcile exceptions with the authoritative payment records.
+The migration validates both tables and aborts on unsupported historical codes.
+It never converts amounts. Apply it before deploying the worker. Update the Java
+set and database catalog together before producers start publishing new codes.

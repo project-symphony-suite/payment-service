@@ -40,7 +40,7 @@ public final class SimulatedPaymentGatewayAdapter
     }
     if (request.amountMinor() <= 0
         || request.currency() == null
-        || !request.currency().matches("[A-Z]{3}")) {
+        || !PaymentCurrencies.CODES.contains(request.currency())) {
       throw new IllegalArgumentException("amount and ISO currency are required");
     }
     if (latencyMillis > 0) {

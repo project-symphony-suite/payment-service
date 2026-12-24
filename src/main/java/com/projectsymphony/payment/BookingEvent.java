@@ -78,7 +78,7 @@ record BookingEvent(
       }
       long amount = integer(payload, "amount_minor");
       String currency = string(payload, "currency");
-      if (amount < 1 || amount > 9007199254740991L || !currency.matches("[A-Z]{3}")) {
+      if (amount < 1 || amount > 9007199254740991L || !PaymentCurrencies.CODES.contains(currency)) {
         throw new IllegalArgumentException();
       }
       return new BookingEvent(

@@ -164,7 +164,7 @@ public final class Main {
               || paymentId.isBlank()
               || paymentId.length() > 100
               || currency == null
-              || !currency.matches("[A-Z]{3}")
+              || !PaymentCurrencies.CODES.contains(currency)
               || amount == null
               || amount > 9007199254740991L
               || amount <= 0) {

@@ -211,6 +211,12 @@ final class PaymentSagaIT {
         dead.assign(partitions);
         dead.seekToBeginning(partitions);
         var creation = BookingEventTest.envelope(booking, payment, user, "booking.created", 1);
+        producer.send(booking.toString(), creation.replace("USD", "ZZZ"));
+        var invalid = dead.poll(Duration.ofSeconds(45));
+        assertEquals(1, invalid.count());
+        assertEquals(source + ":0:0", invalid.iterator().next().key());
+        assertEquals(0, calls.get());
+        PaymentPersistenceIT.assertNoPaymentRows(repository, payment);
         producer.send(booking.toString(), creation);
         producer.send(booking.toString(), creation);
         producer.send(
@@ -224,7 +230,7 @@ final class PaymentSagaIT {
         boolean rejected = false;
         while (!rejected && System.nanoTime() < limit) {
           for (var message : dead.poll(Duration.ofMillis(500))) {
-            assertEquals(source + ":0:4", message.key());
+            assertEquals(source + ":0:5", message.key());
             rejected = true;
           }
         }

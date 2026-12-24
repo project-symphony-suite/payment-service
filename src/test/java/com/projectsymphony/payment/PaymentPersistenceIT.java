@@ -14,6 +14,25 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 final class PaymentPersistenceIT {
+  static void assertNoPaymentRows(PostgresPaymentRepository repository, UUID payment)
+      throws Exception {
+    try (var connection = repository.dataSource().getConnection();
+        var query =
+            connection.prepareStatement(
+                """
+        SELECT id FROM payment_intents WHERE id=?
+        UNION ALL SELECT payment_intent_id FROM ledger_entries WHERE payment_intent_id=?
+        UNION ALL SELECT aggregate_id FROM payment_outbox WHERE aggregate_id=?
+        """)) {
+      query.setObject(1, payment);
+      query.setObject(2, payment);
+      query.setObject(3, payment);
+      try (var rows = query.executeQuery()) {
+        org.junit.jupiter.api.Assertions.assertFalse(rows.next());
+      }
+    }
+  }
+
   @Test
   void persistsAndReplaysSimulatedAuthorization() throws Exception {
     String database = System.getenv("PAYMENT_DATABASE_URL");
@@ -44,6 +63,17 @@ final class PaymentPersistenceIT {
                   + "\",\"customerUserId\":\""
                   + customer
                   + "\",\"amountMinor\":1250,\"currency\":\"USD\"}";
+          assertEquals(400, post(client, port, key, body.replace("USD", "ZZZ")).statusCode());
+          try (var connection = repository.dataSource().getConnection();
+              var query = connection.prepareStatement("SELECT code FROM payment_currencies");
+              var rows = query.executeQuery()) {
+            var codes = new java.util.HashSet<String>();
+            while (rows.next()) {
+              codes.add(rows.getString(1));
+            }
+            assertEquals(PaymentCurrencies.CODES, codes);
+          }
+          assertNoPaymentRows(repository, payment);
           var first = post(client, port, key, body);
           assertEquals(201, first.statusCode());
           assertTrue(first.body().contains("authorized"));
