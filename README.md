@@ -21,7 +21,7 @@ After starting the platform PostgreSQL profile, apply or inspect the owned schem
 - `GET /health`: process health.
 - `GET /ready`: process, configured PostgreSQL readiness and Kafka worker liveness.
 - `GET /metrics`: Prometheus text exposition.
-- `POST /v1/payments/intents`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "paymentId", "bookingId", "customerUserId", "amountMinor", "currency" }`. IDs are UUIDs. The memory adapter accepts the original `paymentId`, `amountMinor`, and `currency` fields.
+- `POST /v1/payments/intents`: in PostgreSQL mode, send `Idempotency-Key` and JSON `{ "paymentId", "bookingId", "customerUserId", "amountMinor", "currency" }`. IDs must be full UUIDs in 8-4-4-4-12 hexadecimal format on HTTP paths and in request bodies (either case accepted). The memory adapter accepts the original `paymentId`, `amountMinor`, and `currency` fields.
 - `GET /v1/payments/{paymentId}`: reads the payment record.
 
 Responses include `X-Request-ID`. Logs are structured JSON records.
