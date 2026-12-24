@@ -98,11 +98,7 @@ record BookingEvent(
 
   private static UUID id(JsonObject o, String name) {
     String text = string(o, name);
-    UUID value = UUID.fromString(text);
-    if (!value.toString().equalsIgnoreCase(text)) {
-      throw new IllegalArgumentException();
-    }
-    return value;
+    return CanonicalUuid.parse(text);
   }
 
   private static long integer(JsonObject o, String name) {

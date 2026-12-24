@@ -189,9 +189,9 @@ public final class Main {
                 var result =
                     repository.authorize(
                         key,
-                        UUID.fromString(paymentId),
-                        UUID.fromString(bookingId),
-                        UUID.fromString(customerId),
+                        CanonicalUuid.parse(paymentId),
+                        CanonicalUuid.parse(bookingId),
+                        CanonicalUuid.parse(customerId),
                         amount,
                         currency,
                         provider);
@@ -246,7 +246,7 @@ public final class Main {
           String id = exchange.getRequestURI().getPath().substring("/v1/payments/".length());
           if (repository != null) {
             try {
-              var result = repository.find(UUID.fromString(id));
+              var result = repository.find(CanonicalUuid.parse(id));
               respond(exchange, result.status(), result.body());
             } catch (IllegalArgumentException exception) {
               respond(exchange, 404, "{\"error\":\"payment_not_found\"}");
